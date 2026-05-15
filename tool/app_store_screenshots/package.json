@@ -1,0 +1,11 @@
+{
+  "name": "shifudan-app-store-screenshots",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "render": "node render.js"
+  },
+  "dependencies": {
+    "sharp": "^0.34.5"
+  }
+}
