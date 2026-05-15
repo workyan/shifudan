@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVICE_NAME="${DEVICE_NAME:-iPhone 17 Pro Max}"
-BUNDLE_ID="${BUNDLE_ID:-com.example.shifudan}"
+BUNDLE_ID="${BUNDLE_ID:-com.cc.shifudan}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/metadata/ios/screenshots/raw/zh-Hans}"
 APP_PATH="$ROOT_DIR/build/ios/iphonesimulator/Runner.app"
 

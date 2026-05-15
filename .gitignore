@@ -35,6 +35,9 @@ migrate_working_dir/
 **/node_modules/
 **/.npm-cache/
 ios/Pods/
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/test_output
 
 # Symbolication related
 app.*.symbols
