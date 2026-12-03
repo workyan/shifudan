@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let screenshotChannelName = "shifudan/launch"
+  private let appStoreScreenshotChannelName = "app_store_screenshot"
 
   override func application(
     _ application: UIApplication,
@@ -28,12 +29,31 @@ import UIKit
 
       result(self?.screenshotTarget())
     }
+
+    let appStoreChannel = FlutterMethodChannel(
+      name: appStoreScreenshotChannelName,
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    appStoreChannel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "initialScene" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(self?.screenshotTarget())
+    }
   }
 
   private func screenshotTarget() -> String? {
+    if let scene = ProcessInfo.processInfo.environment["APP_STORE_SCREENSHOT_SCENE"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines), !scene.isEmpty {
+      return scene
+    }
+
     let args = ProcessInfo.processInfo.arguments
 
-    guard let flagIndex = args.firstIndex(of: "--screenshot-target") else {
+    guard let flagIndex = args.firstIndex(where: {
+      $0 == "--app-store-screenshot-scene" || $0 == "--screenshot-target"
+    }) else {
       return nil
     }
 

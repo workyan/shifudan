@@ -1,22 +1,21 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Divider;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_store_screenshot.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final screenshotTarget = await ScreenshotLaunchConfig.load();
+  final screenshotTarget = await resolveAppStoreScreenshotScene();
   runApp(ShifudanApp(screenshotTarget: screenshotTarget));
 }
 
 class ShifudanApp extends StatefulWidget {
-  const ShifudanApp({
-    super.key,
-    this.screenshotTarget,
-    this.controllerFuture,
-  });
+  const ShifudanApp({super.key, this.screenshotTarget, this.controllerFuture});
 
   final String? screenshotTarget;
   final Future<AppController>? controllerFuture;
@@ -27,7 +26,10 @@ class ShifudanApp extends StatefulWidget {
 
 class _ShifudanAppState extends State<ShifudanApp> {
   late final Future<AppController> _controllerFuture =
-      widget.controllerFuture ?? AppController.load();
+      widget.controllerFuture ??
+      (widget.screenshotTarget == null
+          ? AppController.load()
+          : AppController.seededForTest());
 
   @override
   Widget build(BuildContext context) {
@@ -47,10 +49,7 @@ class _ShifudanAppState extends State<ShifudanApp> {
                     SizedBox(height: 14),
                     Text(
                       '正在载入本地工单',
-                      style: TextStyle(
-                        color: BrandPalette.muted,
-                        fontSize: 15,
-                      ),
+                      style: TextStyle(color: BrandPalette.muted, fontSize: 15),
                     ),
                   ],
                 ),
@@ -96,7 +95,6 @@ class _ShifudanAppState extends State<ShifudanApp> {
   }
 
   Widget _homeForScreenshotTarget(String? target, AppController controller) {
-    final todayOrders = controller.todayOrders;
     switch (target) {
       case 'dashboard':
         return const DashboardPage();
@@ -110,14 +108,14 @@ class _ShifudanAppState extends State<ShifudanApp> {
         return const ShifudanShell(initialTabIndex: 4);
       case 'payment-detail':
         return WorkOrderDetailPage(
-          orderId: todayOrders.length > 1
-              ? todayOrders[1].id
+          orderId: controller.findOrder('order-2') != null
+              ? 'order-2'
               : controller.workOrders.first.id,
         );
       case 'photo-detail':
         return WorkOrderDetailPage(
-          orderId: todayOrders.isNotEmpty
-              ? todayOrders.first.id
+          orderId: controller.findOrder('order-1') != null
+              ? 'order-1'
               : controller.workOrders.first.id,
         );
       default:
@@ -196,6 +194,10 @@ class ScreenshotLaunchConfig {
   static const _channel = MethodChannel('shifudan/launch');
 
   static Future<String?> load() async {
+    final runtimeScene = Platform.environment['APP_STORE_SCREENSHOT_SCENE'];
+    if (runtimeScene != null && runtimeScene.trim().isNotEmpty) {
+      return runtimeScene.trim();
+    }
     try {
       final target = await _channel.invokeMethod<String>('screenshotTarget');
       if (target == null || target.trim().isEmpty) {
@@ -402,17 +404,18 @@ class DashboardPage extends StatelessWidget {
             children: todayOrders.isEmpty
                 ? const [EmptyState(label: '今天还没有排期，可以先录入新工单。')]
                 : todayOrders
-                    .map(
-                      (order) => WorkOrderTile(
-                        order: order,
-                        onTap: () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) => WorkOrderDetailPage(orderId: order.id),
+                      .map(
+                        (order) => WorkOrderTile(
+                          order: order,
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) =>
+                                  WorkOrderDetailPage(orderId: order.id),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
+                      )
+                      .toList(),
           ),
         ),
         const SizedBox(height: 24),
@@ -433,7 +436,8 @@ class DashboardPage extends StatelessWidget {
                                   right: order == dueOrders.last ? 0 : 10,
                                 ),
                                 child: _BalancePill(
-                                  label: '${order.customerName} · ${order.service}',
+                                  label:
+                                      '${order.customerName} · ${order.service}',
                                   amount: _formatCurrency(order.dueAmount),
                                 ),
                               ),
@@ -511,9 +515,7 @@ class _WorkOrdersPageState extends State<WorkOrdersPage> {
       trailing: CupertinoButton(
         padding: EdgeInsets.zero,
         onPressed: () => Navigator.of(context).push(
-          CupertinoPageRoute<void>(
-            builder: (_) => const WorkOrderEditorPage(),
-          ),
+          CupertinoPageRoute<void>(builder: (_) => const WorkOrderEditorPage()),
         ),
         child: const Icon(CupertinoIcons.add, color: BrandPalette.brand),
       ),
@@ -546,17 +548,18 @@ class _WorkOrdersPageState extends State<WorkOrdersPage> {
             children: orders.isEmpty
                 ? const [EmptyState(label: '没有匹配的工单。')]
                 : orders
-                    .map(
-                      (order) => WorkOrderTile(
-                        order: order,
-                        onTap: () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) => WorkOrderDetailPage(orderId: order.id),
+                      .map(
+                        (order) => WorkOrderTile(
+                          order: order,
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) =>
+                                  WorkOrderDetailPage(orderId: order.id),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
+                      )
+                      .toList(),
           ),
         ),
       ],
@@ -591,15 +594,11 @@ class QuotesPage extends StatelessWidget {
             child: QuoteSheetCard(quote: latest, expanded: false),
           )
         else
-          const SurfacePanel(
-            child: EmptyState(label: '还没有报价草稿，先新建一份。'),
-          ),
+          const SurfacePanel(child: EmptyState(label: '还没有报价草稿，先新建一份。')),
         const SizedBox(height: 18),
         CupertinoButton.filled(
           onPressed: () => Navigator.of(context).push(
-            CupertinoPageRoute<void>(
-              builder: (_) => const QuoteEditorPage(),
-            ),
+            CupertinoPageRoute<void>(builder: (_) => const QuoteEditorPage()),
           ),
           borderRadius: BorderRadius.circular(18),
           child: const Text('新建报价单'),
@@ -613,19 +612,21 @@ class QuotesPage extends StatelessWidget {
             children: controller.quotes.isEmpty
                 ? const [EmptyState(label: '当前没有报价草稿。')]
                 : controller.quotes
-                    .map(
-                      (quote) => QuoteDraftLine(
-                        title: '${quote.customerName} · ${quote.serviceTitle}',
-                        summary:
-                            '${quote.lines.length} 项 · 总价 ${_formatCurrency(quote.totalAmount)} · ${quote.status}',
-                        onTap: () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) => QuoteDetailPage(quoteId: quote.id),
+                      .map(
+                        (quote) => QuoteDraftLine(
+                          title:
+                              '${quote.customerName} · ${quote.serviceTitle}',
+                          summary:
+                              '${quote.lines.length} 项 · 总价 ${_formatCurrency(quote.totalAmount)} · ${quote.status}',
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) =>
+                                  QuoteDetailPage(quoteId: quote.id),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
+                      )
+                      .toList(),
           ),
         ),
       ],
@@ -654,9 +655,7 @@ class _CustomersPageState extends State<CustomersPage> {
       trailing: CupertinoButton(
         padding: EdgeInsets.zero,
         onPressed: () => Navigator.of(context).push(
-          CupertinoPageRoute<void>(
-            builder: (_) => const CustomerEditorPage(),
-          ),
+          CupertinoPageRoute<void>(builder: (_) => const CustomerEditorPage()),
         ),
         child: const Icon(
           CupertinoIcons.person_add_solid,
@@ -676,19 +675,19 @@ class _CustomersPageState extends State<CustomersPage> {
             children: customers.isEmpty
                 ? const [EmptyState(label: '没有匹配的客户。')]
                 : customers
-                    .map(
-                      (customer) => CustomerTile(
-                        customer: customer,
-                        subtitle: controller.customerSummary(customer.id),
-                        onTap: () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) =>
-                                CustomerDetailPage(customerId: customer.id),
+                      .map(
+                        (customer) => CustomerTile(
+                          customer: customer,
+                          subtitle: controller.customerSummary(customer.id),
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) =>
+                                  CustomerDetailPage(customerId: customer.id),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
+                      )
+                      .toList(),
           ),
         ),
       ],
@@ -798,7 +797,10 @@ class ProfilePage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 24),
-        const SectionHeading(title: '上架信息', detail: '发布时仍需在 App Store Connect 补齐外部链接'),
+        const SectionHeading(
+          title: '上架信息',
+          detail: '发布时仍需在 App Store Connect 补齐外部链接',
+        ),
         const SizedBox(height: 10),
         const SurfacePanel(
           padding: EdgeInsets.fromLTRB(18, 6, 18, 6),
@@ -901,7 +903,8 @@ class WorkOrderDetailPage extends StatelessWidget {
                   ),
                   DetailPair(
                     label: '上门时间',
-                    value: '${_formatDate(order.visitAt)} ${_formatTime(order.visitAt)}',
+                    value:
+                        '${_formatDate(order.visitAt)} ${_formatTime(order.visitAt)}',
                     icon: CupertinoIcons.time_solid,
                   ),
                   DetailPair(
@@ -945,7 +948,8 @@ class WorkOrderDetailPage extends StatelessWidget {
                 Expanded(
                   child: CupertinoButton(
                     color: BrandPalette.brand.withValues(alpha: 0.12),
-                    onPressed: () => _showStatusSheet(context, controller, order),
+                    onPressed: () =>
+                        _showStatusSheet(context, controller, order),
                     borderRadius: BorderRadius.circular(18),
                     child: const Text(
                       '更新状态',
@@ -1069,7 +1073,9 @@ class QuoteDetailPage extends StatelessWidget {
                 Expanded(
                   child: CupertinoButton.filled(
                     onPressed: () async {
-                      final created = await controller.createOrderFromQuote(quote);
+                      final created = await controller.createOrderFromQuote(
+                        quote,
+                      );
                       if (context.mounted) {
                         Navigator.of(context).push(
                           CupertinoPageRoute<void>(
@@ -1209,9 +1215,8 @@ class CustomerDetailPage extends StatelessWidget {
             CupertinoButton.filled(
               onPressed: () => Navigator.of(context).push(
                 CupertinoPageRoute<void>(
-                  builder: (_) => WorkOrderEditorPage(
-                    initialCustomerId: customer.id,
-                  ),
+                  builder: (_) =>
+                      WorkOrderEditorPage(initialCustomerId: customer.id),
                 ),
               ),
               borderRadius: BorderRadius.circular(18),
@@ -1226,21 +1231,21 @@ class CustomerDetailPage extends StatelessWidget {
                 children: history.isEmpty
                     ? const [EmptyState(label: '该客户还没有工单记录。')]
                     : history
-                        .map(
-                          (item) => HistoryLine(
-                            title:
-                                '${_formatDate(item.visitAt)} ${item.service}',
-                            subtitle:
-                                '${item.status} · 已收 ${_formatCurrency(item.paidAmount)} / 总价 ${_formatCurrency(item.totalAmount)}',
-                            onTap: () => Navigator.of(context).push(
-                              CupertinoPageRoute<void>(
-                                builder: (_) =>
-                                    WorkOrderDetailPage(orderId: item.id),
+                          .map(
+                            (item) => HistoryLine(
+                              title:
+                                  '${_formatDate(item.visitAt)} ${item.service}',
+                              subtitle:
+                                  '${item.status} · 已收 ${_formatCurrency(item.paidAmount)} / 总价 ${_formatCurrency(item.totalAmount)}',
+                              onTap: () => Navigator.of(context).push(
+                                CupertinoPageRoute<void>(
+                                  builder: (_) =>
+                                      WorkOrderDetailPage(orderId: item.id),
+                                ),
                               ),
                             ),
-                          ),
-                        )
-                        .toList(),
+                          )
+                          .toList(),
               ),
             ),
           ],
@@ -1322,9 +1327,7 @@ class RepairHistoryPage extends StatelessWidget {
             ),
           )
         else
-          const SurfacePanel(
-            child: EmptyState(label: '当前没有返修工单。'),
-          ),
+          const SurfacePanel(child: EmptyState(label: '当前没有返修工单。')),
         const SizedBox(height: 24),
         const SectionHeading(title: '返修记录', detail: '每次处理结果都能回看，避免重复解释'),
         const SizedBox(height: 10),
@@ -1334,16 +1337,14 @@ class RepairHistoryPage extends StatelessWidget {
             children: repairs.isEmpty
                 ? const [EmptyState(label: '当前没有返修记录。')]
                 : repairs
-                    .map(
-                      (item) => TimelineLine(
-                        title: '${_formatDate(item.visitAt)} ${item.service}',
-                        subtitle: item.note.isEmpty
-                            ? '已记录返修工单'
-                            : item.note,
-                        active: item.status != '已完成',
-                      ),
-                    )
-                    .toList(),
+                      .map(
+                        (item) => TimelineLine(
+                          title: '${_formatDate(item.visitAt)} ${item.service}',
+                          subtitle: item.note.isEmpty ? '已记录返修工单' : item.note,
+                          active: item.status != '已完成',
+                        ),
+                      )
+                      .toList(),
           ),
         ),
       ],
@@ -1478,11 +1479,7 @@ class _CustomerEditorPageState extends State<CustomerEditorPage> {
     final name = _nameController.text.trim();
     final address = _addressController.text.trim();
     if (name.isEmpty || address.isEmpty) {
-      await _showInfoDialog(
-        context,
-        title: '信息不完整',
-        message: '客户姓名和服务地址必填。',
-      );
+      await _showInfoDialog(context, title: '信息不完整', message: '客户姓名和服务地址必填。');
       return;
     }
 
@@ -1506,11 +1503,7 @@ class _CustomerEditorPageState extends State<CustomerEditorPage> {
 }
 
 class WorkOrderEditorPage extends StatefulWidget {
-  const WorkOrderEditorPage({
-    super.key,
-    this.orderId,
-    this.initialCustomerId,
-  });
+  const WorkOrderEditorPage({super.key, this.orderId, this.initialCustomerId});
 
   final String? orderId;
   final String? initialCustomerId;
@@ -1553,7 +1546,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
     }
     _initialized = true;
     final controller = AppScope.of(context);
-    final order = widget.orderId == null ? null : controller.findOrder(widget.orderId!);
+    final order = widget.orderId == null
+        ? null
+        : controller.findOrder(widget.orderId!);
     if (order != null) {
       _customerId = order.customerId;
       _status = order.status;
@@ -1610,7 +1605,10 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
                     label: '客户',
                     value: selectedCustomer?.name ?? '请选择客户',
                     onTap: () async {
-                      final customer = await chooseCustomer(context, controller);
+                      final customer = await chooseCustomer(
+                        context,
+                        controller,
+                      );
                       if (customer != null) {
                         setState(() {
                           _customerId = customer.id;
@@ -1683,7 +1681,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
                     label: '总价',
                     child: CupertinoTextField(
                       controller: _totalController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       placeholder: '0',
                     ),
                   ),
@@ -1691,7 +1691,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
                     label: '定金',
                     child: CupertinoTextField(
                       controller: _depositController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       placeholder: '0',
                     ),
                   ),
@@ -1699,7 +1701,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
                     label: '已收金额',
                     child: CupertinoTextField(
                       controller: _paidController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       placeholder: '0',
                     ),
                   ),
@@ -1728,7 +1732,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
 
   Future<void> _save() async {
     final controller = AppScope.of(context);
-    final customer = _customerId == null ? null : controller.findCustomer(_customerId!);
+    final customer = _customerId == null
+        ? null
+        : controller.findCustomer(_customerId!);
     final service = _serviceController.text.trim();
     final address = _addressController.text.trim();
     if (customer == null || service.isEmpty || address.isEmpty) {
@@ -1740,7 +1746,9 @@ class _WorkOrderEditorPageState extends State<WorkOrderEditorPage> {
       return;
     }
 
-    final existing = widget.orderId == null ? null : controller.findOrder(widget.orderId!);
+    final existing = widget.orderId == null
+        ? null
+        : controller.findOrder(widget.orderId!);
     final total = parseAmount(_totalController.text);
     final deposit = parseAmount(_depositController.text);
     final paid = parseAmount(_paidController.text);
@@ -1801,7 +1809,9 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
     }
     _initialized = true;
     final controller = AppScope.of(context);
-    final quote = widget.quoteId == null ? null : controller.findQuote(widget.quoteId!);
+    final quote = widget.quoteId == null
+        ? null
+        : controller.findQuote(widget.quoteId!);
     if (quote == null) {
       return;
     }
@@ -1860,7 +1870,10 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
                     label: '客户',
                     value: selectedCustomer?.name ?? '请选择客户',
                     onTap: () async {
-                      final customer = await chooseCustomer(context, controller);
+                      final customer = await chooseCustomer(
+                        context,
+                        controller,
+                      );
                       if (customer != null) {
                         setState(() => _customerId = customer.id);
                       }
@@ -1902,7 +1915,8 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
                       const Spacer(),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
-                        onPressed: () => setState(() => _lines.add(const QuoteLineDraft())),
+                        onPressed: () =>
+                            setState(() => _lines.add(const QuoteLineDraft())),
                         child: const Text('添加一项'),
                       ),
                     ],
@@ -1922,7 +1936,9 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
                     label: '定金',
                     child: CupertinoTextField(
                       controller: _depositController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       placeholder: '0',
                       onChanged: (_) => setState(() {}),
                     ),
@@ -1946,7 +1962,9 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
                   const SizedBox(height: 8),
                   SummaryRow(
                     label: '定金',
-                    value: _formatCurrency(parseAmount(_depositController.text)),
+                    value: _formatCurrency(
+                      parseAmount(_depositController.text),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   SummaryRow(label: '尾款', value: _formatCurrency(tailAmount)),
@@ -1969,7 +1987,9 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
 
   Future<void> _save() async {
     final controller = AppScope.of(context);
-    final customer = _customerId == null ? null : controller.findCustomer(_customerId!);
+    final customer = _customerId == null
+        ? null
+        : controller.findCustomer(_customerId!);
     final service = _serviceController.text.trim();
     final lines = _lines
         .where((line) => line.title.trim().isNotEmpty && line.quantityValue > 0)
@@ -1990,7 +2010,9 @@ class _QuoteEditorPageState extends State<QuoteEditorPage> {
       return;
     }
 
-    final existing = widget.quoteId == null ? null : controller.findQuote(widget.quoteId!);
+    final existing = widget.quoteId == null
+        ? null
+        : controller.findQuote(widget.quoteId!);
     final quote = QuoteDraft(
       id: existing?.id ?? controller.nextId('quote'),
       customerId: customer.id,
@@ -2077,7 +2099,9 @@ class _RecordPaymentPageState extends State<RecordPaymentPage> {
                     label: '本次收款',
                     child: CupertinoTextField(
                       controller: _amountController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       placeholder: '0',
                     ),
                   ),
@@ -2208,10 +2232,7 @@ class MissingEntityPage extends StatelessWidget {
       backgroundColor: BrandPalette.canvas,
       navigationBar: CupertinoNavigationBar(middle: Text(title)),
       child: const Center(
-        child: Text(
-          '数据不存在或已删除',
-          style: TextStyle(color: BrandPalette.muted),
-        ),
+        child: Text('数据不存在或已删除', style: TextStyle(color: BrandPalette.muted)),
       ),
     );
   }
@@ -2342,7 +2363,10 @@ class WorkOrderTile extends StatelessWidget {
                             ),
                           ),
                         ),
-                        StatusPill(label: order.status, color: order.statusColor),
+                        StatusPill(
+                          label: order.status,
+                          color: order.statusColor,
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -2389,11 +2413,7 @@ class WorkOrderTile extends StatelessWidget {
 }
 
 class QuoteSheetCard extends StatelessWidget {
-  const QuoteSheetCard({
-    super.key,
-    required this.quote,
-    this.expanded = false,
-  });
+  const QuoteSheetCard({super.key, required this.quote, this.expanded = false});
 
   final QuoteDraft quote;
   final bool expanded;
@@ -2449,15 +2469,9 @@ class QuoteSheetCard extends StatelessWidget {
           const Divider(height: 20, color: BrandPalette.line),
           SummaryRow(label: '合计', value: _formatCurrency(quote.totalAmount)),
           const SizedBox(height: 8),
-          SummaryRow(
-            label: '定金',
-            value: _formatCurrency(quote.depositAmount),
-          ),
+          SummaryRow(label: '定金', value: _formatCurrency(quote.depositAmount)),
           const SizedBox(height: 8),
-          SummaryRow(
-            label: '尾款',
-            value: _formatCurrency(quote.tailAmount),
-          ),
+          SummaryRow(label: '尾款', value: _formatCurrency(quote.tailAmount)),
           if (expanded) ...[
             const SizedBox(height: 18),
             Container(
@@ -3300,7 +3314,9 @@ class _QuoteLineEditorState extends State<QuoteLineEditor> {
               Expanded(
                 child: CupertinoTextField(
                   controller: _quantityController,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   placeholder: '数量',
                   onChanged: (_) => _emit(),
                 ),
@@ -3309,7 +3325,9 @@ class _QuoteLineEditorState extends State<QuoteLineEditor> {
               Expanded(
                 child: CupertinoTextField(
                   controller: _unitPriceController,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   placeholder: '单价',
                   onChanged: (_) => _emit(),
                 ),
@@ -3578,11 +3596,15 @@ class AppController extends ChangeNotifier {
 
   List<WorkOrderRecord> get todayOrders {
     final today = _dateOnly(now);
-    return workOrders.where((order) => _dateOnly(order.visitAt) == today).toList();
+    return workOrders
+        .where((order) => _dateOnly(order.visitAt) == today)
+        .toList();
   }
 
   List<WorkOrderRecord> get collectingOrders => workOrders
-      .where((order) => order.dueAmount > 0 && {'待尾款', '进行中'}.contains(order.status))
+      .where(
+        (order) => order.dueAmount > 0 && {'待尾款', '进行中'}.contains(order.status),
+      )
       .toList();
 
   List<WorkOrderRecord> get repairOrders =>
@@ -3593,9 +3615,17 @@ class AppController extends ChangeNotifier {
       0,
       (sum, order) => sum + order.dueAmount,
     );
-    final totalAmount = workOrders.fold<double>(0, (sum, order) => sum + order.totalAmount);
-    final totalPaid = workOrders.fold<double>(0, (sum, order) => sum + order.paidAmount);
-    final rate = totalAmount <= 0 ? 100 : ((totalPaid / totalAmount) * 100).round();
+    final totalAmount = workOrders.fold<double>(
+      0,
+      (sum, order) => sum + order.totalAmount,
+    );
+    final totalPaid = workOrders.fold<double>(
+      0,
+      (sum, order) => sum + order.paidAmount,
+    );
+    final rate = totalAmount <= 0
+        ? 100
+        : ((totalPaid / totalAmount) * 100).round();
 
     return DashboardStats(
       todayVisits: todayOrders.length,
@@ -3614,7 +3644,8 @@ class AppController extends ChangeNotifier {
     final normalized = query.trim().toLowerCase();
     return workOrders.where((order) {
       final matchesStatus = status == '全部' || order.status == status;
-      final haystack = '${order.customerName} ${order.service} ${order.address}'.toLowerCase();
+      final haystack = '${order.customerName} ${order.service} ${order.address}'
+          .toLowerCase();
       final matchesQuery = normalized.isEmpty || haystack.contains(normalized);
       return matchesStatus && matchesQuery;
     }).toList();
@@ -3624,7 +3655,8 @@ class AppController extends ChangeNotifier {
     final normalized = query.trim().toLowerCase();
     return customers.where((customer) {
       final haystack =
-          '${customer.name} ${customer.phone} ${customer.address} ${customer.tag}'.toLowerCase();
+          '${customer.name} ${customer.phone} ${customer.address} ${customer.tag}'
+              .toLowerCase();
       return normalized.isEmpty || haystack.contains(normalized);
     }).toList();
   }
@@ -3638,10 +3670,9 @@ class AppController extends ChangeNotifier {
     return '${latest.status} · 最近 ${latest.service}';
   }
 
-  List<WorkOrderRecord> ordersForCustomer(String customerId) => workOrders
-      .where((order) => order.customerId == customerId)
-      .toList()
-    ..sort((a, b) => b.visitAt.compareTo(a.visitAt));
+  List<WorkOrderRecord> ordersForCustomer(String customerId) =>
+      workOrders.where((order) => order.customerId == customerId).toList()
+        ..sort((a, b) => b.visitAt.compareTo(a.visitAt));
 
   CustomerRecord? findCustomer(String id) {
     for (final customer in _data.customers) {
@@ -3670,9 +3701,11 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
-  String nextId(String prefix) => '$prefix-${DateTime.now().microsecondsSinceEpoch}';
+  String nextId(String prefix) =>
+      '$prefix-${DateTime.now().microsecondsSinceEpoch}';
 
-  String exportJson() => const JsonEncoder.withIndent('  ').convert(_data.toJson());
+  String exportJson() =>
+      const JsonEncoder.withIndent('  ').convert(_data.toJson());
 
   Future<void> copyBackupToClipboard() async {
     await Clipboard.setData(ClipboardData(text: exportJson()));
@@ -3753,8 +3786,8 @@ class AppController extends ChangeNotifier {
     final nextStatus = paidAmount >= order.totalAmount
         ? '已完成'
         : order.status == '待上门'
-            ? '进行中'
-            : '待尾款';
+        ? '进行中'
+        : '待尾款';
     await saveOrder(
       order.copyWith(
         paidAmount: paidAmount,
@@ -3820,14 +3853,14 @@ class AppData {
   final List<WorkOrderRecord> workOrders;
   final List<QuoteDraft> quotes;
 
-  List<CustomerRecord> get sortedCustomers => [...customers]
-    ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  List<CustomerRecord> get sortedCustomers =>
+      [...customers]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-  List<WorkOrderRecord> get sortedOrders => [...workOrders]
-    ..sort((a, b) => a.visitAt.compareTo(b.visitAt));
+  List<WorkOrderRecord> get sortedOrders =>
+      [...workOrders]..sort((a, b) => a.visitAt.compareTo(b.visitAt));
 
-  List<QuoteDraft> get sortedQuotes => [...quotes]
-    ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  List<QuoteDraft> get sortedQuotes =>
+      [...quotes]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
   AppData copyWith({
     List<CustomerRecord>? customers,
@@ -3842,10 +3875,10 @@ class AppData {
   }
 
   Map<String, dynamic> toJson() => {
-        'customers': customers.map((item) => item.toJson()).toList(),
-        'workOrders': workOrders.map((item) => item.toJson()).toList(),
-        'quotes': quotes.map((item) => item.toJson()).toList(),
-      };
+    'customers': customers.map((item) => item.toJson()).toList(),
+    'workOrders': workOrders.map((item) => item.toJson()).toList(),
+    'quotes': quotes.map((item) => item.toJson()).toList(),
+  };
 
   factory AppData.fromJson(Map<String, dynamic> json) {
     return AppData(
@@ -4001,14 +4034,14 @@ class CustomerRecord {
   final DateTime createdAt;
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'phone': phone,
-        'address': address,
-        'tag': tag,
-        'note': note,
-        'createdAt': createdAt.toIso8601String(),
-      };
+    'id': id,
+    'name': name,
+    'phone': phone,
+    'address': address,
+    'tag': tag,
+    'note': note,
+    'createdAt': createdAt.toIso8601String(),
+  };
 
   factory CustomerRecord.fromJson(Map<String, dynamic> json) {
     return CustomerRecord(
@@ -4058,26 +4091,26 @@ class WorkOrderRecord {
   bool get isRepair => status == '返修中';
 
   Color get statusColor => switch (status) {
-        '待报价' => BrandPalette.quiet,
-        '待确认' => BrandPalette.blue,
-        '待上门' => BrandPalette.blue,
-        '进行中' => BrandPalette.green,
-        '待尾款' => BrandPalette.brand,
-        '返修中' => BrandPalette.red,
-        '已完成' => BrandPalette.green,
-        _ => BrandPalette.brand,
-      };
+    '待报价' => BrandPalette.quiet,
+    '待确认' => BrandPalette.blue,
+    '待上门' => BrandPalette.blue,
+    '进行中' => BrandPalette.green,
+    '待尾款' => BrandPalette.brand,
+    '返修中' => BrandPalette.red,
+    '已完成' => BrandPalette.green,
+    _ => BrandPalette.brand,
+  };
 
   IconData get icon => switch (status) {
-        '待报价' => CupertinoIcons.doc_text_search,
-        '待确认' => CupertinoIcons.doc_plaintext,
-        '待上门' => CupertinoIcons.time_solid,
-        '进行中' => CupertinoIcons.hammer_fill,
-        '待尾款' => CupertinoIcons.money_yen_circle_fill,
-        '返修中' => CupertinoIcons.refresh_circled_solid,
-        '已完成' => CupertinoIcons.check_mark_circled_solid,
-        _ => CupertinoIcons.square_list_fill,
-      };
+    '待报价' => CupertinoIcons.doc_text_search,
+    '待确认' => CupertinoIcons.doc_plaintext,
+    '待上门' => CupertinoIcons.time_solid,
+    '进行中' => CupertinoIcons.hammer_fill,
+    '待尾款' => CupertinoIcons.money_yen_circle_fill,
+    '返修中' => CupertinoIcons.refresh_circled_solid,
+    '已完成' => CupertinoIcons.check_mark_circled_solid,
+    _ => CupertinoIcons.square_list_fill,
+  };
 
   WorkOrderRecord copyWith({
     String? id,
@@ -4112,20 +4145,20 @@ class WorkOrderRecord {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'customerId': customerId,
-        'customerName': customerName,
-        'service': service,
-        'address': address,
-        'visitAt': visitAt.toIso8601String(),
-        'status': status,
-        'totalAmount': totalAmount,
-        'depositAmount': depositAmount,
-        'paidAmount': paidAmount,
-        'warrantyUntil': warrantyUntil.toIso8601String(),
-        'note': note,
-        'createdAt': createdAt.toIso8601String(),
-      };
+    'id': id,
+    'customerId': customerId,
+    'customerName': customerName,
+    'service': service,
+    'address': address,
+    'visitAt': visitAt.toIso8601String(),
+    'status': status,
+    'totalAmount': totalAmount,
+    'depositAmount': depositAmount,
+    'paidAmount': paidAmount,
+    'warrantyUntil': warrantyUntil.toIso8601String(),
+    'note': note,
+    'createdAt': createdAt.toIso8601String(),
+  };
 
   factory WorkOrderRecord.fromJson(Map<String, dynamic> json) {
     return WorkOrderRecord(
@@ -4221,16 +4254,16 @@ class QuoteDraft {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'customerId': customerId,
-        'customerName': customerName,
-        'serviceTitle': serviceTitle,
-        'status': status,
-        'depositAmount': depositAmount,
-        'note': note,
-        'lines': lines.map((item) => item.toJson()).toList(),
-        'createdAt': createdAt.toIso8601String(),
-      };
+    'id': id,
+    'customerId': customerId,
+    'customerName': customerName,
+    'serviceTitle': serviceTitle,
+    'status': status,
+    'depositAmount': depositAmount,
+    'note': note,
+    'lines': lines.map((item) => item.toJson()).toList(),
+    'createdAt': createdAt.toIso8601String(),
+  };
 
   factory QuoteDraft.fromJson(Map<String, dynamic> json) {
     return QuoteDraft(
@@ -4261,10 +4294,10 @@ class QuoteLine {
   final double unitPrice;
 
   Map<String, dynamic> toJson() => {
-        'title': title,
-        'quantity': quantity,
-        'unitPrice': unitPrice,
-      };
+    'title': title,
+    'quantity': quantity,
+    'unitPrice': unitPrice,
+  };
 
   factory QuoteLine.fromJson(Map<String, dynamic> json) {
     return QuoteLine(
@@ -4365,7 +4398,10 @@ String _numberText(double value) {
   if (value == value.roundToDouble()) {
     return value.toInt().toString();
   }
-  return value.toStringAsFixed(2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '');
+  return value
+      .toStringAsFixed(2)
+      .replaceAll(RegExp(r'0+$'), '')
+      .replaceAll(RegExp(r'\.$'), '');
 }
 
 String _formatCurrency(double amount) => '¥${_numberText(amount)}';
@@ -4382,18 +4418,15 @@ String _formatMonthDay(DateTime date) => '${date.month} 月 ${date.day} 日';
 
 String _twoDigits(int value) => value.toString().padLeft(2, '0');
 
-DateTime _dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
+DateTime _dateOnly(DateTime value) =>
+    DateTime(value.year, value.month, value.day);
 
 Future<CustomerRecord?> chooseCustomer(
   BuildContext context,
   AppController controller,
 ) async {
   if (controller.customers.isEmpty) {
-    await _showInfoDialog(
-      context,
-      title: '还没有客户',
-      message: '请先创建客户，再录入工单或报价。',
-    );
+    await _showInfoDialog(context, title: '还没有客户', message: '请先创建客户，再录入工单或报价。');
     return null;
   }
   return showCupertinoModalPopup<CustomerRecord>(
